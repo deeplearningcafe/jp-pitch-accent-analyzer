@@ -1,0 +1,19 @@
+# --- uv specific ---
+# The local virtual environment created by uv
+.venv/
+.python-version
+
+# --- Python General ---
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Distribution / packaging
+dist/
+build/
+*.egg-info/
+
+# Environment variables (sensitive data)
+.env
+
+data/

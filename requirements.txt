@@ -1,0 +1,13 @@
+audio_separator==0.41.1
+fastapi==0.135.1
+gradio==6.9.0
+matplotlib==3.10.8
+matplotlib_fontja==1.1.0
+numpy==2.4.3
+parselmouth==1.1.1
+pydantic==2.12.5
+pydub==0.25.1
+silero_vad==6.2.1
+soundcard==0.4.5
+soundfile==0.13.1
+transformers==5.1.0
