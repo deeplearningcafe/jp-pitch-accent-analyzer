@@ -17,3 +17,5 @@ build/
 .env
 
 data/
+output_mora/
+*.png

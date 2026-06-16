@@ -36,7 +36,9 @@ class PitchVisualizer:
 
         plt.rcParams["axes.unicode_minus"] = False
 
-    def plot_pitch(self, ref_data, user_data=None, alignment_data=None):
+    def plot_pitch(
+        self, ref_data, user_data=None, alignment_data=None, predictions=None
+    ):
         """
         Generates a comparison plot of the Reference vs User pitch.
 
@@ -104,7 +106,7 @@ class PitchVisualizer:
             mora_times = []
             mora_pitches = []
 
-            for segment in alignment_data:
+            for i, segment in enumerate(alignment_data):
                 char = segment["char"]
 
                 n_start = norm_t(segment["start"])
@@ -124,10 +126,23 @@ class PitchVisualizer:
                         n_end,
                         color="#FF4400",
                         linewidth=3.5,
-                        label="アニメ (Mora)" if not mora_times else "",
                     )
-                    mora_times.append(n_center)
-                    mora_pitches.append(mean_pitch)
+
+                if predictions and i < len(predictions):
+                    is_high = predictions[i]
+                    pred_pitch = 4.0 if is_high else -4.0
+
+                    ax.hlines(
+                        pred_pitch,
+                        n_start,
+                        n_end,
+                        color="#2ca02c",
+                        linewidth=3.5,
+                        label="Predicted Accent" if i == 0 else "",
+                    )
+
+                    mora_times.extend([n_start, n_end])
+                    mora_pitches.extend([pred_pitch, pred_pitch])
 
                 if 0 <= n_center <= 1:
                     ax.text(
@@ -142,13 +157,15 @@ class PitchVisualizer:
                     ax.axvline(x=n_start, color="gray", linestyle=":", alpha=0.4)
                     ax.axvline(x=n_end, color="gray", linestyle=":", alpha=0.4)
 
+            # Draw step line connecting predictions
             if mora_times:
                 ax.plot(
                     mora_times,
                     mora_pitches,
-                    color="#00B7FF",
-                    linewidth=1.0,
-                    label="アニメ (Mora Average)",
+                    color="#2ca02c",
+                    linewidth=1.5,
+                    linestyle="--",
+                    alpha=0.8,
                 )
 
         ax.axhline(0, color="black", linewidth=1, alpha=0.5, linestyle="-")

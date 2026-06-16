@@ -8,6 +8,7 @@ from analyzer.audio_processor import AudioProcessor
 from analyzer.japanese_aligner import JapaneseForcedAligner
 from analyzer.visualization import PitchVisualizer
 from analyzer.preprocessing import AudioPreprocessor
+from analyzer.predictor import AccentPredictor
 
 load_dotenv()
 
@@ -25,6 +26,7 @@ preprocessor = AudioPreprocessor(
     uvr_model_dir=os.getenv("VOCALS_REMOVER_PATH"),
     uvr_model_filename="6_HP-Karaoke-UVR.pth",
 )
+predictor = AccentPredictor()
 
 
 def analyze_pitch(ref_audio, user_audio, transcript, use_uvr):
@@ -34,7 +36,7 @@ def analyze_pitch(ref_audio, user_audio, transcript, use_uvr):
     Args:
         ref_audio (str): Path to the reference anime audio.
         user_audio (str): Path to the user's recorded audio (optional).
-        transcript (str): The target text in Hiragana.
+        transcript (str): The target text.
         use_uvr (bool): Whether to apply heavy vocal extraction.
     """
     if not ref_audio:
@@ -60,8 +62,10 @@ def analyze_pitch(ref_audio, user_audio, transcript, use_uvr):
         ref_pitch_data = processor.extract_pitch_data(ref_sound)
 
         ref_wave_tuple = ref_loader.load_torchaudio(mono=True, sampling_rate=16000)
-        print(f"Start aligning audio and text: {transcript}")
-        alignment_data = aligner.align(ref_wave_tuple, transcript)
+        clean_transcript = transcript.replace(" ", "").replace("　", "")
+        print(f"Start aligning audio and text: {clean_transcript}")
+        alignment_data = aligner.align(ref_wave_tuple, clean_transcript)
+        predictions = predictor.predict(clean_transcript)
 
     except Exception as e:
         raise gr.Error(f"Error processing Reference Audio: {str(e)}")
@@ -82,6 +86,7 @@ def analyze_pitch(ref_audio, user_audio, transcript, use_uvr):
             ref_data=ref_pitch_data,
             user_data=user_pitch_data,
             alignment_data=alignment_data,
+            predictions=predictions,
         )
     except Exception as e:
         raise gr.Error(f"Error generating plot: {str(e)}")

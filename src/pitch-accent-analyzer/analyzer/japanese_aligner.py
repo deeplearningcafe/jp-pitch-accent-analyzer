@@ -5,23 +5,27 @@ import numpy as np
 
 
 class JapaneseForcedAligner:
-    def __init__(self, model_path: str):
+    def __init__(self, model_path: str, device="cpu"):
         # model_id = "vumichien/wav2vec2-large-xlsr-japanese-hiragana"
         print(f"Loading model from: {model_path}...")
         self.processor = Wav2Vec2Processor.from_pretrained(model_path)
         self.model = Wav2Vec2ForCTC.from_pretrained(
             model_path,
         )
-        self.model.eval()
+        self.model.eval().to(device)
 
-    def align(self, audio_data, transcript_kana, filter_padding: bool = True):
+    def align(
+        self,
+        audio_data,
+        transcript,
+    ):
         """
         Aligns audio to a Hiragana transcript using CTC Forced Alignment.
 
         Args:
             audio_data (tuple): A tuple containing (waveform, sample_rate)
                                 typically loaded via torchaudio.
-            transcript_kana (str): The transcript in HIRAGANA.
+            transcript (str): The transcript in kanji.
         """
         waveform, sample_rate = audio_data
 
@@ -33,7 +37,7 @@ class JapaneseForcedAligner:
         if waveform.shape[0] > 1:
             waveform = torch.mean(waveform, dim=0, keepdim=True)
 
-        # Get Logits (Frame-wise probabilities)
+        # 1. Get Emissions (Logits)
         input_values = self.processor(
             waveform.squeeze().numpy(), return_tensors="pt", sampling_rate=16000
         ).input_values
@@ -41,72 +45,46 @@ class JapaneseForcedAligner:
         with torch.no_grad():
             logits = self.model(input_values).logits
 
-        # torchaudio.functional.forced_align expects log probabilities
         log_probs = torch.nn.functional.log_softmax(logits, dim=-1)
+        emission = log_probs[0].exp().cpu()  # Convert back to prob for plotting
 
-        clean_transcript = transcript_kana.replace(" ", "").replace("　", "")
-
-        # add_special_tokens=False ensures we don't add <s> or </s>
+        # 2. Prepare Targets
         targets = self.processor.tokenizer(
-            clean_transcript, add_special_tokens=False, return_tensors="pt"
+            transcript, add_special_tokens=False, return_tensors="pt"
         ).input_ids
-
         blank_id = self.processor.tokenizer.pad_token_id
 
-        # Computes the optimal alignment path using the Viterbi algorithm
+        # 3. Forced Alignment
         alignments, scores = torchaudio.functional.forced_align(
             log_probs, targets, blank=blank_id
         )
+        print(alignments)
+        print(scores)
 
-        alignments = alignments[0]
-        scores = scores[0].exp()
+        # 4. Merge Tokens (Token-level alignments)
+        token_spans = torchaudio.functional.merge_tokens(alignments[0], scores[0])
+        id2vocab = {value: key for key, value in self.processor.tokenizer.vocab.items()}
 
-        # Groups repeated tokens into a single span with start/end frames
-        token_spans = torchaudio.functional.merge_tokens(alignments, scores)
-
+        # TODO: check if tokenization removes char
         target_tokens = self.processor.tokenizer.convert_ids_to_tokens(
             targets[0].tolist()
         )
-        mapped_chars = []
-        text_idx = 0
 
-        for token in target_tokens:
-            clean_tok = token.replace(" ", "").replace(" ", "")
+        num_frames = emission.size(0)
+        ratio = waveform.size(1) / num_frames
+        print(ratio)
 
-            if clean_tok == "[UNK]":
-                # If the model lost the character (like 'お'), grab it from the transcript
-                if text_idx < len(clean_transcript):
-                    mapped_chars.append(clean_transcript[text_idx])
-                    text_idx += 1
-                else:
-                    mapped_chars.append("")
-            elif clean_tok:
-                mapped_chars.append(clean_tok)
-                idx = clean_transcript.find(clean_tok, text_idx)
-                if idx != -1:
-                    text_idx = idx + len(clean_tok)
-                else:
-                    text_idx += len(clean_tok)
-            else:
-                mapped_chars.append("")
-
-        # audio_duration = waveform.shape[1] / sample_rate
-        # num_frames = logits.shape[1]
-        # time_per_frame = audio_duration / num_frames
-        ratio = self.model.config.inputs_to_logits_ratio
-        time_per_frame = ratio / 16000
-
-        result = []
+        # 5. Extract Raw Spans directly from merge_tokens
+        raw_spans = []
         for i, span in enumerate(token_spans):
-            if i < len(mapped_chars):
-                char = mapped_chars[i]
-            else:
-                continue
+            start_time = span.start * ratio / sample_rate
+            end_time = span.end * ratio / sample_rate
+            char = id2vocab[int(span.token)]
+            print(
+                f"{char}: Spans ({span.start}, {span.end}), In wav space ({start_time * sample_rate}:{end_time * sample_rate}), in Time ({start_time}:{end_time})"
+            )
 
-            start_time = span.start * time_per_frame
-            end_time = span.end * time_per_frame
-
-            result.append(
+            raw_spans.append(
                 {
                     "char": char,
                     "start": start_time,
@@ -115,25 +93,7 @@ class JapaneseForcedAligner:
                 }
             )
 
-        if filter_padding:
-            result = [item for item in result if item["char"] not in ["[PAD]", "[UNK]"]]
-
-        # Japanese Pitch Accent is Mora-based. "ち" and "ょ" must be grouped.
-        small_kana = ["ゃ", "ゅ", "ょ", "ぁ", "ぃ", "ぅ", "ぇ", "ぉ"]
-        mora_result = []
-
-        for item in result:
-            char = item["char"]
-            # If current char is a small kana and we have a previous char
-            if char in small_kana and mora_result:
-                # Append to the previous character to form a single Mora
-                mora_result[-1]["char"] += char
-                # Extend the end time of the previous character
-                mora_result[-1]["end"] = item["end"]
-            else:
-                mora_result.append(item)
-
-        return mora_result
+        return raw_spans
 
     def _naive_alignment(self, pred_ids, time_per_frame):
         """
