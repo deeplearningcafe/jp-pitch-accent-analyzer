@@ -69,52 +69,36 @@ class AudioProcessor:
 
         time_axis = pitch_obj.xs()
 
-        # 3. Normalization
+        # Normalization
         semitones = self._hz_to_semitones(pitch_values)
 
-        series = pd.Series(semitones)
-        series_interp = series.interpolate(method="linear", limit_area="inside")
-        smoothed = series_interp.to_numpy().copy()
-
-        valid_mask = ~np.isnan(smoothed)
-        if valid_mask.any():
-            first_valid = valid_mask.argmax()
-            last_valid = len(valid_mask) - valid_mask[::-1].argmax()
-            segment = smoothed[first_valid:last_valid]
-
-            if len(segment) > 5:
-                # Median Filter to kill Octave Jumps (ん, み spikes)
-                # Kernel size 5 represents ~50ms of audio
-                segment = scipy.signal.medfilt(segment, kernel_size=5)
-
-                win_len = min(5, len(segment))
-                win_len = win_len - 1 if win_len % 2 == 0 else win_len
-                if win_len > 3:
-                    segment = scipy.signal.savgol_filter(
-                        segment, window_length=win_len, polyorder=2
-                    )
-
-            smoothed[first_valid:last_valid] = segment
-
-        # Time Normalization
-        if len(time_axis) > 0:
-            max_time = time_axis[-1]
-            norm_time = time_axis / max_time if max_time > 0 else time_axis
-        else:
-            norm_time = time_axis
-
-        print("[Process] Done. Pitch extracted.")
         return {
             "time": time_axis,
-            "normalized_time": norm_time,
-            "original_pitch": pitch_values,
-            "normalized_pitch": smoothed,
+            "normalized_pitch": semitones,
             "duration": sound.get_total_duration(),
         }
 
+    def get_mora_pitches(self, pitch_data: dict, mora_spans: list) -> list:
+        """
+        Calculates the median pitch (in semitones) for each mora span.
+        """
+        mora_pitches = []
+        for mora in mora_spans:
+            start, end = mora["start"], mora["end"]
 
-if __name__ == "__main__":
-    processor = AudioProcessor()
+            # Create a boolean mask for the time window of this mora
+            mask = (pitch_data["time"] >= start) & (pitch_data["time"] <= end)
+            window_pitch = pitch_data["normalized_pitch"][mask]
 
-    data = processor.extract_pitch_data("ref_sample2.wav")
-    print(f"Extracted {len(data['time'])} frames.")
+            # Remove NaNs (unvoiced frames)
+            voiced_pitch = window_pitch[~np.isnan(window_pitch)]
+
+            if len(voiced_pitch) > 0:
+                median_pitch = float(np.median(voiced_pitch))
+            else:
+                # Completely devoiced mora
+                median_pitch = np.nan
+
+            mora_pitches.append(median_pitch)
+
+        return mora_pitches

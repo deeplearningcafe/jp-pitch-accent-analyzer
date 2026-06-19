@@ -65,6 +65,10 @@ def analyze_pitch(ref_audio, user_audio, transcript, use_uvr):
         clean_transcript = transcript.replace(" ", "").replace("　", "")
         print(f"Start aligning audio and text: {clean_transcript}")
         alignment_data = aligner.align(ref_wave_tuple, clean_transcript)
+
+        mora_spans = aligner.group_into_moras(alignment_data)
+        ref_mora_pitches = processor.get_mora_pitches(ref_pitch_data, mora_spans)
+
         predictions = predictor.predict(clean_transcript)
 
     except Exception as e:
@@ -72,20 +76,32 @@ def analyze_pitch(ref_audio, user_audio, transcript, use_uvr):
 
     # Process User Audio (Optional)
     user_pitch_data = None
+    user_mora_pitches = None
     if user_audio:
         try:
             user_loader = AudioLoader(user_audio)
             user_sound = user_loader.load_parselmouth()
             user_pitch_data = processor.extract_pitch_data(user_sound)
+
+            # Align user audio
+            user_wave_tuple = user_loader.load_torchaudio(
+                mono=True, sampling_rate=16000
+            )
+            user_raw_alignment = aligner.align(user_wave_tuple, clean_transcript)
+            user_mora_spans = aligner.group_into_moras(user_raw_alignment)
+
+            user_mora_pitches = processor.get_mora_pitches(
+                user_pitch_data, user_mora_spans
+            )
         except Exception as e:
             raise gr.Error(f"Error processing User Audio: {str(e)}")
 
     # Visualization
     try:
-        fig = visualizer.plot_pitch(
-            ref_data=ref_pitch_data,
-            user_data=user_pitch_data,
-            alignment_data=alignment_data,
+        fig = visualizer.plot_mora_pitch(
+            mora_spans=mora_spans,
+            ref_mora_pitches=ref_mora_pitches,
+            user_mora_pitches=user_mora_pitches,
             predictions=predictions,
         )
     except Exception as e:

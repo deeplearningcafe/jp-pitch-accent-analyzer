@@ -127,3 +127,52 @@ class JapaneseForcedAligner:
                 last_char = token
 
         return alignment
+
+    def group_into_moras(self, raw_spans: list[dict]) -> list[dict]:
+        """
+        Groups character-level alignment spans into mora-level spans.
+        Merges small kana (ゃ, ゅ, ょ, ぁ, ぃ, ぅ, ぇ, ぉ) with the
+        preceding character.
+        """
+        small_kana = set(
+            [
+                "ゃ",
+                "ゅ",
+                "ょ",
+                "ぁ",
+                "ぃ",
+                "ぅ",
+                "ぇ",
+                "ぉ",
+                "ャ",
+                "ュ",
+                "ョ",
+                "ァ",
+                "ィ",
+                "ゥ",
+                "ェ",
+                "ォ",
+            ]
+        )
+
+        mora_spans = []
+        for span in raw_spans:
+            char = span["char"]
+
+            # If it's a small kana and we have a previous mora, merge them
+            if char in small_kana and mora_spans:
+                prev_mora = mora_spans[-1]
+                prev_mora["char"] += char
+                prev_mora["end"] = span["end"]
+                prev_mora["score"] = (prev_mora["score"] + span["score"]) / 2.0
+            else:
+                mora_spans.append(
+                    {
+                        "char": char,
+                        "start": span["start"],
+                        "end": span["end"],
+                        "score": span["score"],
+                    }
+                )
+
+        return mora_spans
