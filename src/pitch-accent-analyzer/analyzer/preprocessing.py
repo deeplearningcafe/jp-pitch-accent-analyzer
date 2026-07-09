@@ -4,7 +4,6 @@ import torchaudio
 import torch
 
 from silero_vad import (
-    collect_chunks,
     get_speech_timestamps,
     load_silero_vad,
 )
@@ -42,6 +41,8 @@ class AudioPreprocessor:
     def _apply_vad(self, audio_path: str) -> str:
         """
         Applies VAD to trim long silences and saves the result temporarily.
+        Trims the original high-resolution audio using timestamps to preserve
+        quality.
         """
         loader = AudioLoader(audio_path)
         orig_waveform, orig_sr, waveform, sampling_rate = loader.load_torchaudio(
@@ -52,27 +53,33 @@ class AudioPreprocessor:
         # silero vad requires no channels
         waveform = waveform.squeeze(0)
 
-        # speech_pad_ms=30 provides <50ms padding for Praat
-        timestamps_16k = get_speech_timestamps(
+        # return_seconds=True gives us the exact timings.
+        timestamps = get_speech_timestamps(
             waveform,
             self.vad_model,
             sampling_rate=16000,
             speech_pad_ms=50,
             min_silence_duration_ms=100,
+            return_seconds=True,
         )
 
-        if not timestamps_16k:
+        if not timestamps:
             print("No speech detected by VAD. Returning original audio.")
             return audio_path
 
-        vad_waveform = collect_chunks(
-            timestamps_16k, torch.mean(waveform, dim=0, keepdim=True).squeeze(0)
-        )
+        # Slice the original high-quality audio using the VAD timestamps
+        chunks = []
+        for t in timestamps:
+            start_sample = int(t["start"] * orig_sr)
+            end_sample = int(t["end"] * orig_sr)
+            chunks.append(orig_waveform[:, start_sample:end_sample])
+
+        vad_waveform = torch.cat(chunks, dim=1)
 
         temp_fd, temp_path = tempfile.mkstemp(suffix="_vad.wav")
         os.close(temp_fd)
 
-        # save with original SR, because it gets upsampled?
+        # save with original SR to preserve quality
         torchaudio.save(temp_path, vad_waveform, orig_sr)
         return temp_path
 

@@ -81,7 +81,7 @@ class JapaneseForcedAligner:
             end_time = span.end * ratio / sample_rate
             char = id2vocab[int(span.token)]
             print(
-                f"{char}: Spans ({span.start}, {span.end}), In wav space ({start_time * sample_rate}:{end_time * sample_rate}), in Time ({start_time}:{end_time})"
+                f"{char} with score {span.score} : Spans ({span.start}, {span.end}), In wav space ({start_time * sample_rate}:{end_time * sample_rate}), in Time ({start_time}:{end_time})"
             )
 
             raw_spans.append(

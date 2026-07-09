@@ -1,35 +1,275 @@
 import re
 import pykakasi
 import pyopenjtalk
+import os
+import csv
+import difflib
+
+try:
+    import MeCab
+except ImportError:
+    MeCab = None
+
+SMALL_KANA = set(
+    [
+        "ャ",
+        "ュ",
+        "ョ",
+        "ァ",
+        "ィ",
+        "ゥ",
+        "ェ",
+        "ォ",
+        "ゃ",
+        "ゅ",
+        "ょ",
+        "ぁ",
+        "ぃ",
+        "ぅ",
+        "ぇ",
+        "ぉ",
+    ]
+)
+
+
+def split_katakana_into_moras(katakana: str) -> list[str]:
+    """
+    Groups a clean Katakana string into individual linguistic moras.
+    Combines small kana (e.g., ャ, ュ, ョ) with their preceding base character.
+
+    Args:
+        katakana (str): Clean Katakana string without punctuation.
+
+    Returns:
+        list[str]: Sequence of individual moras.
+    """
+
+    moras = []
+    for char in katakana:
+        if char in SMALL_KANA and moras:
+            moras[-1] += char
+        else:
+            moras.append(char)
+    return moras
+
+
+def generate_bracketed_from_unidic(kana: str, accent_type: str) -> str:
+    """
+    Synthesizes a bracketed pitch notation string from a standard Katakana
+    pronunciation string and its UniDic accent nucleus position.
+
+    Args:
+        kana (str): Standard Katakana pronunciation.
+        accent_type (str): Accent nucleus position (e.g. '0', '2,3', '*').
+
+    Returns:
+        str: Bracketed representation (e.g., 'ヒ[ト]ムカシ').
+    """
+    if not kana or kana == "*":
+        return kana
+
+    if "[" in kana or "]" in kana:
+        return kana
+
+    if not accent_type or accent_type == "*":
+        return kana
+
+    # Multiple accents, first used (e.g., '2,3' -> 2)
+    match = re.match(r"^(\d+)", accent_type)
+    if not match:
+        return kana
+
+    n = int(match.group(1))
+    moras = split_katakana_into_moras(kana)
+    m_len = len(moras)
+
+    if m_len <= 1:
+        return kana
+
+    if n == 0:
+        # Heiban: pitch rises after first mora
+        return moras[0] + "[" + "".join(moras[1:])
+    elif n == 1:
+        # Atamadaka: pitch drops after first mora
+        return moras[0] + "]" + "".join(moras[1:])
+    else:
+        # Nakadaka / Odaka
+        if n < m_len:
+            return moras[0] + "[" + "".join(moras[1:n]) + "]" + "".join(moras[n:])
+        else:
+            return moras[0] + "[" + "".join(moras[1:]) + "]"
+
+
+class LocalMeCabTdMelodic:
+    """
+    Natively parses text using a custom compiled UniDic-tdmelodic
+    dictionary directory via mecab-python3.
+    """
+
+    def __init__(self, dict_dir: str):
+        """
+        Initializes MeCab tagger using the custom compiled dictionary path.
+
+        Args:
+            dict_dir (str): Directory where char.bin, sys.dic, etc. are located.
+        """
+        self.tagger = None
+        if MeCab and os.path.isdir(dict_dir):
+            MECABRC_PATH = "/etc/mecabrc"
+            try:
+                self.tagger = MeCab.Tagger(f"-d {dict_dir} -r {MECABRC_PATH}")
+            except Exception as e:
+                print(f"Warning: Failed to load local MeCab dictionary: {e}")
+
+    def is_available(self) -> bool:
+        """Returns True if MeCab and dictionary are successfully loaded."""
+        return self.tagger is not None
+
+    def infer(self, text: str) -> str:
+        """
+        Parses mixed Kanji text and extracts combined bracketed pronunciation.
+
+        Args:
+            text (str): Input Japanese sentence.
+
+        Returns:
+            str: Full bracketed string (e.g., ジ[ンコーチ]ノーノ...)
+        """
+        if not self.is_available():
+            return ""
+
+        node = self.tagger.parseToNode(text)
+        bracketed_parts = []
+
+        while node:
+            if node.surface:
+                features = list(csv.reader([node.feature]))[0]
+                pron = None
+
+                for f in features:
+                    if "[" in f or "]" in f:
+                        pron = f
+                        break
+
+                # UniDic parsing and rule construction
+                if not pron:
+                    standard_pron = None
+                    if len(features) > 9:
+                        standard_pron = features[9]
+
+                    if not standard_pron or standard_pron == "*":
+                        standard_pron = node.surface
+
+                    accent_type = "*"
+                    if len(features) >= 24:
+                        # features[-3] is accent type
+                        accent_type = features[-3]
+
+                    pron = generate_bracketed_from_unidic(standard_pron, accent_type)
+
+                bracketed_parts.append(pron)
+            node = node.next
+
+        return "".join(bracketed_parts)
 
 
 class AccentPredictor:
     """
     Predicts theoretical pitch accent (High/Low) for Japanese text
-    using pyopenjtalk-plus and MARINE.
+    by parsing context labels directly from pyopenjtalk, or parsing
+    bracketed prosodic representations from tdmelodic.
     """
 
-    def __init__(self):
-        self.kks = pykakasi.kakasi()
-        self.run_marine = True
-
-    def predict(self, text: str) -> list[bool]:
+    def __init__(self, local_dic_dir: str = "data/tdmelodic_dic"):
         """
-        Predicts the pitch accent for each character in the text.
+        Initializes the predictor with standard configuration.
+        """
+        self.run_marine = True
+        self.tdmelodic_local = LocalMeCabTdMelodic(local_dic_dir)
+        self.kks = pykakasi.kakasi()
+
+    def predict_from_bracketed(
+        self, bracketed_text: str
+    ) -> tuple[list[str], list[bool]]:
+        """
+        Parses a tdmelodic/PronSteering style bracketed Katakana string
+        into individual moras and their pitch accent states.
 
         Args:
-            text (str): The Japanese transcript.
+            bracketed_text (str): E.g. "キ[カイガ]クシュー"
 
         Returns:
-            list[bool]: Pitch for each character (True=High, False=Low).
+            tuple[list[str], list[bool]]: Clean moras and their pitch states.
+        """
+        if not bracketed_text:
+            return [], []
+
+        tokens = []
+
+        i = 0
+        n = len(bracketed_text)
+        while i < n:
+            char = bracketed_text[i]
+            if char in ["[", "]"]:
+                tokens.append(char)
+                i += 1
+            else:
+                next_char = bracketed_text[i + 1] if i + 1 < n else ""
+                if next_char in SMALL_KANA:
+                    tokens.append(char + next_char)
+                    i += 2
+                else:
+                    tokens.append(char)
+                    i += 1
+
+        moras = []
+        pitches = []
+        current_high = False
+
+        for idx, token in enumerate(tokens):
+            if token == "[":
+                current_high = True
+            elif token == "]":
+                current_high = False
+            else:
+                # Atamadaka: a mora followed by ']' must be High
+                is_followed_by_fall = idx + 1 < len(tokens) and tokens[idx + 1] == "]"
+
+                if is_followed_by_fall:
+                    mora_pitch = True
+                else:
+                    mora_pitch = current_high
+
+                moras.append(token)
+                pitches.append(mora_pitch)
+
+        return moras, pitches
+
+    def predict_mora_pitches(self, text: str) -> tuple[list[str], list[bool]]:
+        """
+        Extracts the sequence of spoken moras and their corresponding
+        theoretical pitch levels (True=High, False=Low) from pyopenjtalk.
+
+        Args:
+            text (str): Input Japanese text (Kanji, Kana, etc.).
+
+        Returns:
+            tuple[list[str], list[bool]]: Clean moras and their pitch states.
         """
         if not text.strip():
-            return []
+            return [], []
 
         try:
             labels = pyopenjtalk.extract_fullcontext(text, run_marine=self.run_marine)
         except TypeError:
             labels = pyopenjtalk.extract_fullcontext(text)
+
+        # TODO: this returns the whole kana, could be use for the kanji mapping
+        katakana = pyopenjtalk.g2p(text, kana=True)
+        katakana_clean = "".join(
+            c for c in katakana if c not in ["、", "。", "！", "？", " ", "　"]
+        )
+        expected_moras = split_katakana_into_moras(katakana_clean)
 
         # Parse labels to extract the pitch of each mora.
         mora_pitches = []
@@ -69,51 +309,233 @@ class AccentPredictor:
                 mora_pitches.append(is_high)
                 last_p2 = p2
 
-        result = []
-        mora_index = 0
+        # Align length differences
+        if len(mora_pitches) < len(expected_moras):
+            mora_pitches.extend([False] * (len(expected_moras) - len(mora_pitches)))
+        elif len(mora_pitches) > len(expected_moras):
+            mora_pitches = mora_pitches[: len(expected_moras)]
 
-        # Small kana don't count as independent moras
-        small_kana = set(
-            [
-                "ャ",
-                "ュ",
-                "ョ",
-                "ァ",
-                "ィ",
-                "ゥ",
-                "ェ",
-                "ォ",
-                "ゃ",
-                "ゅ",
-                "ょ",
-                "ぁ",
-                "ぃ",
-                "ぅ",
-                "ぇ",
-                "ぉ",
-            ]
-        )
-        punct = set([" ", "　", "。", "、", "！", "？", "!", "?", ".", ","])
+        return expected_moras, mora_pitches
 
-        for char in text:
-            if char in punct:
-                result.append(False)
-                continue
+    def predict_tdmelodic_pitches(self, text: str) -> tuple[list[str], list[bool]]:
+        """
+        Predicts phonetic moras and their pitches using tdmelodic.
+        Attempts local native MeCab compilation
 
-            converted = self.kks.convert(char)
-            if not converted:
-                result.append(False)
-                continue
+        Args:
+            text (str): Input Japanese sentence/phrase (Kanji/mixed).
 
-            kana = converted[0]["kana"]
-            mora_count = sum(1 for k in kana if k not in small_kana)
+        Returns:
+            tuple[list[str], list[bool]]: Clean moras and their pitch states.
+        """
+        bracketed_str = ""
+        print(f"Mecab is is_available {self.tdmelodic_local.is_available()}")
 
-            # Assign the pitch of the first mora of this character
-            if mora_index < len(mora_pitches):
-                result.append(mora_pitches[mora_index])
+        if self.tdmelodic_local.is_available():
+            bracketed_str = self.tdmelodic_local.infer(text)
+            print(f"Pred from tdmelodic {bracketed_str}")
+
+        if not bracketed_str:
+            return [], []
+
+        return self.predict_from_bracketed(bracketed_str)
+
+    def _align_compound(self, orig_str: str, target_kana: str) -> list[str]:
+        """
+        Aligns target compound kana with the characters/kanjis in orig_str
+        using SequenceMatcher, then falls back to proportional gap-filling.
+
+        Args:
+            orig_str (str): Original Kanji/mixed string.
+            target_kana (str): Combined Target Katakana reading.
+
+        Returns:
+            list[str]: Segmented Katakana mappings for each character in input.
+        """
+        ind_readings = []
+        for char in orig_str:
+            res = self.kks.convert(char)
+            cand = res[0]["kana"] if res else char
+            ind_readings.append(cand)
+
+        # kanji to idx of final reading
+        char_intervals = []
+        curr_idx = 0
+        for r in ind_readings:
+            char_intervals.append((curr_idx, curr_idx + len(r)))
+            curr_idx += len(r)
+        readings = "".join(ind_readings)
+
+        matcher = difflib.SequenceMatcher(None, target_kana, readings)
+        matching_blocks = [b for b in matcher.get_matching_blocks() if b.size > 0]
+
+        mapped_readings = [None] * len(orig_str)
+        mapped_intervals = [None] * len(orig_str)
+
+        # exact matches
+        for i, (b_start, b_end) in enumerate(char_intervals):
+            for block in matching_blocks:
+                if block.b <= b_start and b_end <= block.b + block.size:
+                    a_start = block.a + (b_start - block.b)
+                    a_end = a_start + (b_end - b_start)
+                    mapped_intervals[i] = (a_start, a_end)
+                    mapped_readings[i] = target_kana[a_start:a_end]
+                    break
+
+        unmapped_blocks = []
+        current_block = []
+        # loop the orig kanjis to get chars without mapping
+        for i in range(len(orig_str)):
+            if mapped_readings[i] is None:
+                current_block.append(i)
             else:
-                result.append(False)
+                if current_block:
+                    unmapped_blocks.append(current_block)
+                    current_block = []
+        if current_block:
+            unmapped_blocks.append(current_block)
 
-            mora_index += mora_count
+        # handle leftover
+        L = len(target_kana)
+        for block in unmapped_blocks:
+            prev_idx = block[0] - 1
+            a_prev_end = 0
+            if prev_idx >= 0:
+                for p in range(prev_idx, -1, -1):
+                    if mapped_intervals[p] is not None:
+                        a_prev_end = mapped_intervals[p][1]
+                        break
 
-        return result
+            next_idx = block[-1] + 1
+            a_next_start = L
+            if next_idx < len(orig_str):
+                for n in range(next_idx, len(orig_str)):
+                    if mapped_intervals[n] is not None:
+                        a_next_start = mapped_intervals[n][0]
+                        break
+
+            if a_prev_end > a_next_start:
+                a_prev_end = a_next_start
+
+            target_sub = target_kana[a_prev_end:a_next_start]
+            K = len(block)
+            if K > 0:
+                if not target_sub:
+                    for i in block:
+                        mapped_readings[i] = ""
+                else:
+                    div = len(target_sub) // K
+                    for idx_in_block, i in enumerate(block):
+                        start = idx_in_block * div
+                        if idx_in_block == K - 1:
+                            end = len(target_sub)
+                        else:
+                            end = (idx_in_block + 1) * div
+                        mapped_readings[i] = target_sub[start:end]
+
+        return mapped_readings
+
+    def get_character_readings(self, text: str) -> list[str]:
+        """
+        Generates context-aware Katakana readings for each individual character
+        in the input text by aligning pykakasi's compound G2P outputs.
+
+        Args:
+            text (str): Input mixed Japanese text.
+
+        Returns:
+            list[str]: Character-aligned context-correct readings.
+        """
+        result = self.kks.convert(text)
+        char_readings = []
+
+        for item in result:
+            orig = item["orig"]
+            kana = item["kana"]
+
+            n = len(orig)
+            if n == 1:
+                char_readings.append(kana)
+                continue
+
+            ind_readings = []
+            for char in orig:
+                res = self.kks.convert(char)
+                cand = res[0]["kana"] if res else char
+                ind_readings.append(cand)
+
+            if "".join(ind_readings) == kana:
+                char_readings.extend(ind_readings)
+            else:
+                # Sequence-matcher based alignment for phonological changes
+                print(orig, kana)
+                aligned_parts = self._align_compound(orig, kana)
+                char_readings.extend(aligned_parts)
+
+        return char_readings
+
+    def decompose_to_mora_spans(
+        self, text: str, character_spans: list[dict]
+    ) -> list[dict]:
+        """
+        Decomposes aligned character spans (supporting multi-character ASR
+        tokens) into mora-level phonetic spans.
+
+        Args:
+            text (str): Input mixed Kanji-Kana text.
+            character_spans (list[dict]): Aligned character-level spans.
+
+        Returns:
+            list[dict]: Flattened mora-level spans with 'char' (mora),
+                        'kanji' (original character), 'start', and 'end'.
+        """
+        char_readings = self.get_character_readings(text)
+        mora_spans = []
+
+        char_idx = 0
+
+        for span in character_spans:
+            span_char = span["char"]
+            start = span["start"]
+            end = span["end"]
+            score = span.get("score", 1.0)
+
+            # Extract phonetic segments representing characters in this span
+            span_len = len(span_char)
+            span_kana_parts = []
+            for i in range(span_len):
+                idx = char_idx + i
+                if idx < len(char_readings):
+                    span_kana_parts.append(char_readings[idx])
+
+            char_idx += span_len
+            span_kana = "".join(span_kana_parts)
+
+            # Subdivide span duration across phonetic moras
+            moras = split_katakana_into_moras(span_kana)
+            if not moras:
+                moras = [span_char]
+
+            n_moras = len(moras)
+            duration = end - start
+            mora_duration = duration / n_moras
+
+            for j, mora in enumerate(moras):
+                m_start = start + j * mora_duration
+                m_end = start + (j + 1) * mora_duration
+
+                # Approximate index mapping back to original Kanji character
+                c_idx = j * span_len // n_moras
+                kanji_char = span_char[c_idx] if c_idx < span_len else span_char[-1]
+
+                mora_spans.append(
+                    {
+                        "char": mora,
+                        "kanji": kanji_char,
+                        "start": m_start,
+                        "end": m_end,
+                        "score": score,
+                    }
+                )
+
+        return mora_spans

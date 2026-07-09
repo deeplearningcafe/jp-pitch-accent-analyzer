@@ -26,15 +26,26 @@ preprocessor = AudioPreprocessor(
     uvr_model_dir=os.getenv("VOCALS_REMOVER_PATH"),
     uvr_model_filename="6_HP-Karaoke-UVR.pth",
 )
-predictor = AccentPredictor()
+predictor = AccentPredictor(local_dic_dir=os.getenv("TDMELODIC_PATH"))
 
 
-def analyze_pitch(ref_audio, user_audio, transcript, use_uvr):
+def preprocess_audio_only(ref_audio):
+    """
+    Standalone function to run UVR and VAD for debugging and fast testing.
+    """
+    if not ref_audio:
+        raise gr.Error("Please upload a Reference Anime Audio file.")
+    print("Applying UVR and VAD... This might take a while.")
+    return preprocessor.preprocess(audio_path=ref_audio, include_vad=True)
+
+
+def analyze_pitch(ref_audio, preprocessed_audio, user_audio, transcript, use_uvr):
     """
     Main logic function triggered by the UI.
 
     Args:
         ref_audio (str): Path to the reference anime audio.
+        preprocessed_audio (str): Path to the preprocessed audio (optional).
         user_audio (str): Path to the user's recorded audio (optional).
         transcript (str): The target text.
         use_uvr (bool): Whether to apply heavy vocal extraction.
@@ -48,11 +59,14 @@ def analyze_pitch(ref_audio, user_audio, transcript, use_uvr):
 
     try:
         if use_uvr:
-            print("Applying UVR... This might take a while.")
+            print("Applying UVR and VAD... This might take a while.")
             cleaned_ref_path = preprocessor.preprocess(
                 audio_path=ref_audio,
-                include_vad=False,
+                include_vad=True,
             )
+        elif preprocessed_audio:
+            print("Using already preprocessed audio.")
+            cleaned_ref_path = preprocessed_audio
         else:
             cleaned_ref_path = ref_audio
 
@@ -66,10 +80,29 @@ def analyze_pitch(ref_audio, user_audio, transcript, use_uvr):
         print(f"Start aligning audio and text: {clean_transcript}")
         alignment_data = aligner.align(ref_wave_tuple, clean_transcript)
 
-        mora_spans = aligner.group_into_moras(alignment_data)
+        # Decompose character spans into mora-level spans
+        mora_spans = predictor.decompose_to_mora_spans(clean_transcript, alignment_data)
         ref_mora_pitches = processor.get_mora_pitches(ref_pitch_data, mora_spans)
 
-        predictions = predictor.predict(clean_transcript)
+        _, predictions_jtalk = predictor.predict_mora_pitches(clean_transcript)
+
+        _, predictions_tdmelodic = predictor.predict_tdmelodic_pitches(clean_transcript)
+        print(predictions_jtalk)
+        print(predictions_tdmelodic)
+
+        # Align predictions list length with mora_spans to handle G2P variants
+        n_moras = len(mora_spans)
+        if len(predictions_jtalk) < n_moras:
+            predictions_jtalk.extend([False] * (n_moras - len(predictions_jtalk)))
+        else:
+            predictions_jtalk = predictions_jtalk[:n_moras]
+
+        if len(predictions_tdmelodic) < n_moras:
+            predictions_tdmelodic.extend(
+                [False] * (n_moras - len(predictions_tdmelodic))
+            )
+        else:
+            predictions_tdmelodic = predictions_tdmelodic[:n_moras]
 
     except Exception as e:
         raise gr.Error(f"Error processing Reference Audio: {str(e)}")
@@ -102,7 +135,8 @@ def analyze_pitch(ref_audio, user_audio, transcript, use_uvr):
             mora_spans=mora_spans,
             ref_mora_pitches=ref_mora_pitches,
             user_mora_pitches=user_mora_pitches,
-            predictions=predictions,
+            predictions_jtalk=predictions_jtalk,
+            predictions_tdmelodic=predictions_tdmelodic,
         )
     except Exception as e:
         raise gr.Error(f"Error generating plot: {str(e)}")
@@ -126,16 +160,6 @@ with gr.Blocks(title="Pitch Accent Standalone Tester") as demo:
                 label="Upload Anime Audio",
                 interactive=True,
             )
-            transcript_input = gr.Textbox(
-                label="Target Text (Hiragana)",
-                placeholder="e.g. わたしはげんきです",
-                info="Enter the exact text spoken in the audio.",
-            )
-            use_uvr_checkbox = gr.Checkbox(
-                label="Use UVR (Vocal Extraction - Slow but removes BGM)",
-                value=False,
-            )
-
         with gr.Column():
             gr.Markdown("### 2. Your Recording (Optional)")
             user_audio_input = gr.Audio(
@@ -144,16 +168,52 @@ with gr.Blocks(title="Pitch Accent Standalone Tester") as demo:
                 label="Record/Upload Your Voice",
                 interactive=True,
             )
+        with gr.Column():
+            gr.Markdown("### 3. Preprocessed Audio")
+            preprocessed_audio_output = gr.Audio(
+                type="filepath",
+                label="Vocals + VAD Trimmed",
+                interactive=False,
+            )
 
     with gr.Row():
-        analyze_btn = gr.Button("Analyze & Compare Pitch", variant="primary")
+        with gr.Column():
+            with gr.Row():
+                transcript_input = gr.Textbox(
+                    label="Target Text (Hiragana)",
+                    placeholder="e.g. わたしはげんきです",
+                    info="Enter the exact text spoken in the audio.",
+                )
+            with gr.Row():
+                with gr.Column():
+                    preprocess_btn = gr.Button("Preprocess Audio (UVR + VAD)")
+                with gr.Column():
+                    analyze_btn = gr.Button(
+                        "Analyze & Compare Pitch", variant="primary"
+                    )
+                    use_uvr_checkbox = gr.Checkbox(
+                        label="Use UVR (Vocal Extraction - Slow)",
+                        value=False,
+                    )
 
     with gr.Row():
         plot_output = gr.Plot(label="Pitch Contour Comparison")
 
+    preprocess_btn.click(
+        fn=preprocess_audio_only,
+        inputs=[ref_audio_input],
+        outputs=[preprocessed_audio_output],
+    )
+
     analyze_btn.click(
         fn=analyze_pitch,
-        inputs=[ref_audio_input, user_audio_input, transcript_input, use_uvr_checkbox],
+        inputs=[
+            ref_audio_input,
+            preprocessed_audio_output,
+            user_audio_input,
+            transcript_input,
+            use_uvr_checkbox,
+        ],
         outputs=[plot_output],
     )
 

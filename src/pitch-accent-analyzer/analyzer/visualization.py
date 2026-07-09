@@ -41,7 +41,8 @@ class PitchVisualizer:
         mora_spans: list,
         ref_mora_pitches: list,
         user_mora_pitches: list = None,
-        predictions: list = None,
+        predictions_jtalk: list = None,
+        predictions_tdmelodic: list = None,
     ):
         """
         Generates an OJAD-style discrete pitch plot anchored by Moras.
@@ -50,21 +51,36 @@ class PitchVisualizer:
 
         # X-axis is just the index of the mora
         x_axis = np.arange(len(mora_spans))
-        mora_chars = [m["char"] for m in mora_spans]
+        mora_chars = [f"{m['char']}\n{m['kanji']}" for m in mora_spans]
 
-        # 1. Plot Theoretical Predictions (Background Step-Plot)
-        if predictions:
-            pred_len = min(len(predictions), len(x_axis))
-            pred_y = [4.0 if p else -4.0 for p in predictions[:pred_len]]
+        # Plot Marine Predictions
+        if predictions_jtalk:
+            pred_len = min(len(predictions_jtalk), len(x_axis))
+            pred_y = [4.0 if p else -4.0 for p in predictions_jtalk[:pred_len]]
 
             ax.step(
                 x_axis[:pred_len],
                 pred_y,
                 where="mid",
                 color="#2ca02c",
-                alpha=0.2,
+                alpha=0.15,
                 linewidth=15,
-                label="Theoretical Pitch (pyopenjtalk)",
+                label="JTalk + Marine Pitch",
+            )
+
+        # tdmelodic Predictions
+        if predictions_tdmelodic:
+            pred_len = min(len(predictions_tdmelodic), len(x_axis))
+            pred_y = [5.0 if p else -5.0 for p in predictions_tdmelodic[:pred_len]]
+
+            ax.step(
+                x_axis[:pred_len],
+                pred_y,
+                where="mid",
+                color="#9467bd",
+                alpha=0.15,
+                linewidth=15,
+                label="tdmelodic Pitch",
             )
 
         # 2. Plot Reference Audio
