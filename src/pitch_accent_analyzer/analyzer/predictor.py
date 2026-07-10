@@ -489,6 +489,15 @@ class AccentPredictor:
             list[dict]: Flattened mora-level spans with 'char' (mora),
                         'kanji' (original character), 'start', and 'end'.
         """
+        if not character_spans:
+            return []
+
+        # pydomino outputs are ASCII/Romaji phonemes
+        is_phoneme = character_spans[0]["char"].isascii()
+
+        if is_phoneme:
+            return self._decompose_phoneme_spans(text, character_spans)
+
         char_readings = self.get_character_readings(text)
         mora_spans = []
 
@@ -535,6 +544,138 @@ class AccentPredictor:
                         "start": m_start,
                         "end": m_end,
                         "score": score,
+                    }
+                )
+
+        return mora_spans
+
+    def _decompose_phoneme_spans(
+        self, text: str, phoneme_spans: list[dict]
+    ) -> list[dict]:
+        """
+        Groups phoneme-level alignments into exact mora spans, pairing
+        them with text character context mappings.
+        """
+        char_readings = self.get_character_readings(text)
+        text_moras = []
+        for orig_char, reading in zip(text, char_readings):
+            moras = split_katakana_into_moras(reading)
+            for m in moras:
+                text_moras.append({"char": m, "kanji": orig_char})
+
+        consonants = {
+            "ry",
+            "r",
+            "my",
+            "m",
+            "ny",
+            "n",
+            "j",
+            "z",
+            "by",
+            "b",
+            "dy",
+            "d",
+            "gy",
+            "g",
+            "ky",
+            "k",
+            "ch",
+            "ts",
+            "sh",
+            "s",
+            "hy",
+            "h",
+            "v",
+            "f",
+            "py",
+            "p",
+            "t",
+            "y",
+            "w",
+        }
+        vowels = {"a", "i", "u", "e", "o", "I", "U"}
+        special = {"N", "cl"}
+
+        aligned_moras = []
+        current_consonants = []
+        mora_start = None
+
+        # create mora spans
+        for span in phoneme_spans:
+            ph = span["char"]
+            start = span["start"]
+            end = span["end"]
+
+            # Exclude silence tags 'pau' but use boundaries
+            if ph == "pau":
+                # at audio end
+                if current_consonants and mora_start is not None:
+                    aligned_moras.append({"start": mora_start, "end": start})
+                    current_consonants = []
+                    mora_start = None
+                continue
+
+            if ph in consonants:
+                if not current_consonants:
+                    mora_start = start
+                current_consonants.append(ph)
+            elif ph in vowels:
+                if mora_start is None:
+                    mora_start = start
+                current_consonants.append(ph)
+                aligned_moras.append({"start": mora_start, "end": end})
+                current_consonants = []
+                mora_start = None
+            elif ph in special:
+                if current_consonants and mora_start is not None:
+                    aligned_moras.append({"start": mora_start, "end": start})
+                    current_consonants = []
+                aligned_moras.append({"start": start, "end": end})
+                mora_start = None
+
+        mora_spans = []
+        n_text = len(text_moras)
+        n_align = len(aligned_moras)
+
+        # pair with G2P outputs
+        if n_text == n_align:
+            for t_mora, a_mora in zip(text_moras, aligned_moras):
+                print(
+                    f"{t_mora['char']} :  in Time ({a_mora['start']}:{a_mora['end']})"
+                )
+                mora_spans.append(
+                    {
+                        "char": t_mora["char"],
+                        "kanji": t_mora["kanji"],
+                        "start": a_mora["start"],
+                        "end": a_mora["end"],
+                        "score": 1.0,
+                    }
+                )
+        else:
+            # proportional segmentation if G2P mismatch
+            print(
+                f"[pydomino] Warning: Mora count mismatch. "
+                f"Text: {n_text}, Aligned: {n_align}. Falling back..."
+            )
+            if aligned_moras:
+                total_start = aligned_moras[0]["start"]
+                total_end = aligned_moras[-1]["end"]
+            else:
+                total_start = phoneme_spans[0]["start"]
+                total_end = phoneme_spans[-1]["end"]
+
+            duration = total_end - total_start
+            mora_duration = duration / n_text if n_text > 0 else 0.0
+            for idx, t_mora in enumerate(text_moras):
+                mora_spans.append(
+                    {
+                        "char": t_mora["char"],
+                        "kanji": t_mora["kanji"],
+                        "start": total_start + idx * mora_duration,
+                        "end": total_start + (idx + 1) * mora_duration,
+                        "score": 1.0,
                     }
                 )
 

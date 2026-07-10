@@ -1,31 +1,53 @@
 import torch
 import torchaudio
-from transformers import Wav2Vec2ForCTC, Wav2Vec2Processor
 import numpy as np
+
+try:
+    import pydomino
+except ImportError:
+    pydomino = None
+
+import pyopenjtalk
 
 
 class JapaneseForcedAligner:
-    def __init__(self, model_path: str, device="cpu"):
-        # model_id = "vumichien/wav2vec2-large-xlsr-japanese-hiragana"
-        print(f"Loading model from: {model_path}...")
-        self.processor = Wav2Vec2Processor.from_pretrained(model_path)
-        self.model = Wav2Vec2ForCTC.from_pretrained(
-            model_path,
-        )
-        self.model.eval().to(device)
+    """
+    Handles temporal alignment of Japanese audio to Hiragana transcripts.
+    Supports both Wav2Vec2 CTC spikes and pydomino ONNX transition-event alignments.
+    """
 
-    def align(
-        self,
-        audio_data,
-        transcript,
-    ):
+    def __init__(self, model_path: str, device="cpu"):
         """
-        Aligns audio to a Hiragana transcript using CTC Forced Alignment.
+        Initializes the aligner. Detects model format dynamically.
+        """
+        self.model_path = model_path
+        self.device = device
+        self.is_pydomino = False
+
+        if model_path and model_path.endswith(".onnx"):
+            if pydomino is None:
+                raise ImportError(
+                    "The 'pydomino' library is required to load an ONNX "
+                    "alignment model, but it is not installed."
+                )
+            print(f"Loading pydomino ONNX model from: {model_path}...")
+            self.pydomino_aligner = pydomino.Aligner(model_path)
+            self.is_pydomino = True
+        else:
+            from transformers import Wav2Vec2ForCTC, Wav2Vec2Processor
+
+            print(f"Loading Wav2Vec2 model from: {model_path}...")
+            self.processor = Wav2Vec2Processor.from_pretrained(model_path)
+            self.model = Wav2Vec2ForCTC.from_pretrained(model_path)
+            self.model.eval().to(device)
+
+    def align(self, audio_data, transcript):
+        """
+        Aligns audio to a transcript. Automatically delegates based on model.
 
         Args:
-            audio_data (tuple): A tuple containing (waveform, sample_rate)
-                                typically loaded via torchaudio.
-            transcript (str): The transcript in kanji.
+            audio_data (tuple): (waveform_tensor, sample_rate)
+            transcript (str): Original Kanji/mixed transcript.
         """
         waveform, sample_rate = audio_data
 
@@ -37,6 +59,82 @@ class JapaneseForcedAligner:
         if waveform.shape[0] > 1:
             waveform = torch.mean(waveform, dim=0, keepdim=True)
 
+        clean_transcript = transcript.replace(" ", "").replace("　", "")
+
+        if self.is_pydomino:
+            return self._align_pydomino(waveform, clean_transcript)
+
+        return self._align_wav2vec2(waveform, clean_transcript)
+
+    def _align_pydomino(self, waveform, transcript):
+        """
+        Internal aligner for the pydomino transition-event model.
+        """
+        y = waveform.squeeze(0).numpy().astype(np.float32)
+
+        # Retrieve standard 39 JEIDA phonetic tokens from text
+        valid_phonemes = {
+            "pau",
+            "ry",
+            "r",
+            "my",
+            "m",
+            "ny",
+            "n",
+            "j",
+            "z",
+            "by",
+            "b",
+            "dy",
+            "d",
+            "gy",
+            "g",
+            "ky",
+            "k",
+            "ch",
+            "ts",
+            "sh",
+            "s",
+            "hy",
+            "h",
+            "v",
+            "f",
+            "py",
+            "p",
+            "t",
+            "y",
+            "w",
+            "N",
+            "a",
+            "i",
+            "u",
+            "e",
+            "o",
+            "I",
+            "U",
+            "cl",
+        }
+        raw_ph = pyopenjtalk.g2p(transcript).split()
+        phonemes = [p for p in raw_ph if p in valid_phonemes]
+        phoneme_sequence = "pau " + " ".join(phonemes) + " pau"
+
+        print(f"[pydomino] Aligning sequence: {phoneme_sequence}")
+
+        #  minimum frame allocation of 3 (30ms) for Viterbi stability
+        raw_alignment = self.pydomino_aligner.align(y, phoneme_sequence, 3)
+
+        alignment_data = []
+        for start, end, ph in raw_alignment:
+            alignment_data.append(
+                {"char": ph, "start": start, "end": end, "score": 1.0}
+            )
+
+        return alignment_data
+
+    def _align_wav2vec2(self, waveform, transcript):
+        """
+        Original Hugging Face Wav2Vec2 forced alignment.
+        """
         # 1. Get Emissions (Logits)
         input_values = self.processor(
             waveform.squeeze().numpy(), return_tensors="pt", sampling_rate=16000
@@ -77,8 +175,8 @@ class JapaneseForcedAligner:
         # 5. Extract Raw Spans directly from merge_tokens
         raw_spans = []
         for i, span in enumerate(token_spans):
-            start_time = span.start * ratio / sample_rate
-            end_time = span.end * ratio / sample_rate
+            start_time = span.start * ratio / 16000
+            end_time = span.end * ratio / 16000
             char = id2vocab[int(span.token)]
             print(
                 f"{char} with score {span.score} : Spans ({span.start}, {span.end}), In wav space ({start_time * sample_rate}:{end_time * sample_rate}), in Time ({start_time}:{end_time})"
