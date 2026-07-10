@@ -27,8 +27,9 @@ dependencies = [
   "transformers>=5.5.4",
 ]
 
-# [project.scripts]
+[project.scripts]
 # Command Name = "module.path:function_name"
+pitch-accent-analyzer = "pitch_accent_analyzer.app:main"
 
 [tool.uv]
 package = true

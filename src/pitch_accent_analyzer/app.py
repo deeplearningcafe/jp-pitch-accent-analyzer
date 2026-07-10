@@ -1,17 +1,20 @@
 import gradio as gr
 import os
 from dotenv import load_dotenv
+import torch
+import numpy as np
 
 # Import custom processing classes
-from analyzer.audio_loader import AudioLoader
-from analyzer.audio_processor import AudioProcessor
-from analyzer.japanese_aligner import JapaneseForcedAligner
-from analyzer.visualization import PitchVisualizer
-from analyzer.preprocessing import AudioPreprocessor
-from analyzer.predictor import AccentPredictor
+from .analyzer.audio_loader import AudioLoader
+from .analyzer.audio_processor import AudioProcessor
+from .analyzer.japanese_aligner import JapaneseForcedAligner
+from .analyzer.visualization import PitchVisualizer
+from .analyzer.preprocessing import AudioPreprocessor
+from .analyzer.predictor import AccentPredictor
 
 load_dotenv()
-
+torch.manual_seed(46)
+np.random.seed(46)
 
 print("Initializing AI Models... This may take a moment.")
 try:
@@ -145,7 +148,7 @@ def analyze_pitch(ref_audio, preprocessed_audio, user_audio, transcript, use_uvr
 
 
 with gr.Blocks(title="Pitch Accent Standalone Tester") as demo:
-    gr.Markdown("# 🇯🇵 Japanese Pitch Accent Analyzer (Test Suite)")
+    gr.Markdown("# 🇯🇵 Japanese Pitch Accent analyzer (Test Suite)")
     gr.Markdown(
         "Upload an anime line and enter its text. "
         "Use this interface for fast testing of the alignment and pitch logic."
@@ -216,6 +219,11 @@ with gr.Blocks(title="Pitch Accent Standalone Tester") as demo:
         ],
         outputs=[plot_output],
     )
+
+
+def main():
+    demo.launch()
+
 
 if __name__ == "__main__":
     demo.launch()
