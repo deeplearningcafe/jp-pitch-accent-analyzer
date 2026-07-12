@@ -139,3 +139,149 @@ class PitchVisualizer:
         fig.tight_layout()
 
         return fig
+
+    def plot_spectrogram_with_pitch(
+        self,
+        waveform: np.ndarray,
+        sample_rate: int,
+        pitch_times: np.ndarray,
+        pitch_values: np.ndarray,
+        mora_spans: list,
+    ):
+        """
+        Plots a high-resolution spectrogram of the waveform, overlays
+        un-smoothed raw absolute pitch (Hz), and marks mora transitions.
+
+        Args:
+            waveform (np.ndarray): 1D array representing mono audio signal.
+            sample_rate (int): Sample rate of the audio.
+            pitch_times (np.ndarray): Timing axis of extracted pitch points.
+            pitch_values (np.ndarray): Extracted pitch frequency values in Hz.
+            mora_spans (list[dict]): Mora timing boundary definitions.
+        """
+        fig, ax = plt.subplots(figsize=(12, 6))
+
+        # Render background spectrogram up to 1.2kHz for speech clarity
+        ax.specgram(waveform, Fs=sample_rate, cmap="viridis")
+        ax.set_ylim(0, 1200)
+        ax.set_title("Spectrogram & F0 Pitch Contour (Hz)", fontsize=16)
+        ax.set_ylabel("Frequency [Hz]", fontsize=12)
+        ax.set_xlabel("Time [seconds]", fontsize=12)
+
+        # raw absolute pitch
+        valid_pitch = np.copy(pitch_values)
+        valid_pitch[valid_pitch == 0] = np.nan
+        ax.plot(
+            pitch_times,
+            valid_pitch,
+            color="cyan",
+            linewidth=2.5,
+            label="F0 Pitch (Un-smoothed)",
+        )
+
+        for mora in mora_spans:
+            t0, t1 = mora["start"], mora["end"]
+            char = mora["char"]
+
+            ax.axvspan(
+                t0,
+                t1,
+                facecolor="white",
+                alpha=0.15,
+                edgecolor="red",
+                linestyle="--",
+            )
+            ax.text(
+                (t0 + t1) / 2,
+                1000,
+                char,
+                color="white",
+                fontsize=14,
+                ha="center",
+                fontweight="bold",
+            )
+
+        ax.legend(loc="upper right")
+        fig.tight_layout()
+        return fig
+
+    def plot_selected_mora_pitch(
+        self,
+        waveform: np.ndarray,
+        sample_rate: int,
+        pitch_times: np.ndarray,
+        pitch_values: np.ndarray,
+        selected_spans: list,
+    ):
+        """
+        Renders a localized zoomed spectrogram plot containing only the
+        user-selected set of moras.
+
+        Args:
+            waveform (np.ndarray): Full mono audio signal.
+            sample_rate (int): Sampling frequency.
+            pitch_times (np.ndarray): Timing axis of extracted pitch.
+            pitch_values (np.ndarray): Pitch points in Hz.
+            selected_spans (list[dict]): Extracted subsets of mora timings.
+        """
+        if not selected_spans:
+            return None
+
+        sorted_spans = sorted(selected_spans, key=lambda x: x["start"])
+        t_start = sorted_spans[0]["start"]
+        t_end = sorted_spans[-1]["end"]
+
+        start_idx = int(t_start * sample_rate)
+        end_idx = int(t_end * sample_rate)
+        cropped_wave = waveform[start_idx:end_idx]
+
+        if len(cropped_wave) == 0:
+            return None
+
+        pitch_mask = (pitch_times >= t_start) & (pitch_times <= t_end)
+        cropped_pitch_times = pitch_times[pitch_mask] - t_start
+        cropped_pitch_values = pitch_values[pitch_mask]
+
+        fig, ax = plt.subplots(figsize=(10, 4))
+        ax.specgram(cropped_wave, Fs=sample_rate, cmap="viridis")
+        ax.set_ylim(0, 1200)
+
+        valid_pitch = np.copy(cropped_pitch_values)
+        valid_pitch[valid_pitch == 0] = np.nan
+        ax.plot(
+            cropped_pitch_times,
+            valid_pitch,
+            color="cyan",
+            linewidth=3,
+            label="F0 Pitch",
+        )
+
+        for span in sorted_spans:
+            loc_start = span["start"] - t_start
+            loc_end = span["end"] - t_start
+            char = span["char"]
+
+            ax.axvspan(
+                loc_start,
+                loc_end,
+                facecolor="white",
+                alpha=0.1,
+                edgecolor="red",
+                linestyle="--",
+            )
+            ax.text(
+                (loc_start + loc_end) / 2,
+                1000,
+                char,
+                color="white",
+                fontsize=14,
+                ha="center",
+                fontweight="bold",
+            )
+
+        ax.set_title("Selected Moras Zoomed Spectrogram", fontsize=14)
+        ax.set_ylabel("Frequency [Hz]")
+        ax.set_xlabel("Local Time [seconds]")
+        ax.legend(loc="upper right")
+        fig.tight_layout()
+        return fig

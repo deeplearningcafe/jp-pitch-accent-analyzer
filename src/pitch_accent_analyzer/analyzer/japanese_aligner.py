@@ -23,6 +23,7 @@ class JapaneseForcedAligner:
         self.model_path = model_path
         self.device = device
         self.is_pydomino = False
+        self.sample_rate = 16000
 
         if model_path and model_path.endswith(".onnx"):
             if pydomino is None:
@@ -51,10 +52,10 @@ class JapaneseForcedAligner:
         """
         waveform, sample_rate = audio_data
 
-        if sample_rate != 16000:
-            resampler = torchaudio.transforms.Resample(sample_rate, 16000)
+        if sample_rate != self.sample_rate:
+            resampler = torchaudio.transforms.Resample(sample_rate, self.sample_rate)
             waveform = resampler(waveform)
-            sample_rate = 16000
+            sample_rate = self.sample_rate
 
         if waveform.shape[0] > 1:
             waveform = torch.mean(waveform, dim=0, keepdim=True)
@@ -137,7 +138,9 @@ class JapaneseForcedAligner:
         """
         # 1. Get Emissions (Logits)
         input_values = self.processor(
-            waveform.squeeze().numpy(), return_tensors="pt", sampling_rate=16000
+            waveform.squeeze().numpy(),
+            return_tensors="pt",
+            sampling_rate=self.sample_rate,
         ).input_values
 
         with torch.no_grad():
@@ -175,11 +178,11 @@ class JapaneseForcedAligner:
         # 5. Extract Raw Spans directly from merge_tokens
         raw_spans = []
         for i, span in enumerate(token_spans):
-            start_time = span.start * ratio / 16000
-            end_time = span.end * ratio / 16000
+            start_time = span.start * ratio / self.sample_rate
+            end_time = span.end * ratio / self.sample_rate
             char = id2vocab[int(span.token)]
             print(
-                f"{char} with score {span.score} : Spans ({span.start}, {span.end}), In wav space ({start_time * sample_rate}:{end_time * sample_rate}), in Time ({start_time}:{end_time})"
+                f"{char} with score {span.score} : Spans ({span.start}, {span.end}), In wav space ({start_time * self.sample_rate}:{end_time * self.sample_rate}), in Time ({start_time}:{end_time})"
             )
 
             raw_spans.append(
