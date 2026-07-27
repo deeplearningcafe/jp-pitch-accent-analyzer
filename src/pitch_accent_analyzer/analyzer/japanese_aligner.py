@@ -229,6 +229,7 @@ class JapaneseForcedAligner:
 
         return alignment
 
+    # TODO: remove as logic included in decompose
     def group_into_moras(self, raw_spans: list[dict]) -> list[dict]:
         """
         Groups character-level alignment spans into mora-level spans.

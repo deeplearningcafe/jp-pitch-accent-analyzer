@@ -492,18 +492,45 @@ class AccentPredictor:
         if not character_spans:
             return []
 
-        # pydomino outputs are ASCII/Romaji phonemes
-        is_phoneme = character_spans[0]["char"].isascii()
+        # Filter out common CTC padding/blank/control tokens
+        pad_tokens = {"[PAD]", "<pad>", "|", "<s>", "</s>", "<unk>"}
+        genuine_chars = [
+            span["char"] for span in character_spans if span["char"] not in pad_tokens
+        ]
+
+        # If all genuine chars are ASCII, it's a phoneme sequence (Pydomino)
+        is_phoneme = all(c.isascii() for c in genuine_chars) if genuine_chars else False
 
         if is_phoneme:
             return self._decompose_phoneme_spans(text, character_spans)
 
+        # absorb padding gaps
+        cleaned_spans = []
+        for idx, span in enumerate(character_spans):
+            char = span["char"]
+            if char in pad_tokens:
+                # Skip the first pad
+                if idx == 0:
+                    continue
+                # Halve the trailing pad
+                if idx == len(character_spans) - 1:
+                    if cleaned_spans:
+                        start_t = span["start"]
+                        end_t = span["end"]
+                        half_end = start_t + (end_t - start_t) / 2.0
+                        cleaned_spans[-1]["end"] = half_end
+                else:
+                    if cleaned_spans:
+                        cleaned_spans[-1]["end"] = span["end"]
+            else:
+                cleaned_spans.append(dict(span))
+
         char_readings = self.get_character_readings(text)
-        mora_spans = []
+        preliminary_spans = []
 
         char_idx = 0
 
-        for span in character_spans:
+        for span in cleaned_spans:
             span_char = span["char"]
             start = span["start"]
             end = span["end"]
@@ -537,7 +564,7 @@ class AccentPredictor:
                 c_idx = j * span_len // n_moras
                 kanji_char = span_char[c_idx] if c_idx < span_len else span_char[-1]
 
-                mora_spans.append(
+                preliminary_spans.append(
                     {
                         "char": mora,
                         "kanji": kanji_char,
@@ -547,7 +574,41 @@ class AccentPredictor:
                     }
                 )
 
-        return mora_spans
+        # Merge small kana
+        small_kana = {
+            "ゃ",
+            "ゅ",
+            "ょ",
+            "ぁ",
+            "ぃ",
+            "ぅ",
+            "ぇ",
+            "ぉ",
+            "ャ",
+            "ュ",
+            "ョ",
+            "ァ",
+            "ィ",
+            "ゥ",
+            "ェ",
+            "ォ",
+        }
+
+        merged_spans = []
+        for span in preliminary_spans:
+            char = span["char"]
+
+            if char in small_kana and merged_spans:
+                prev_span = merged_spans[-1]
+                prev_span["char"] += char
+                prev_span["end"] = span["end"]
+                prev_span["score"] = (prev_span["score"] + span.get("score", 1.0)) / 2.0
+                if "kanji" in prev_span and "kanji" in span:
+                    prev_span["kanji"] += span["kanji"]
+            else:
+                merged_spans.append(dict(span))
+
+        return merged_spans
 
     def _decompose_phoneme_spans(
         self, text: str, phoneme_spans: list[dict]
